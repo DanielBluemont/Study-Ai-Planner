@@ -1,15 +1,25 @@
 import streamlit as st
 from datetime import datetime
-import json, os, threading, time, smtplib
+import json, os, smtplib, time
 from email.mime.text import MIMEText
 from dotenv import load_dotenv
 
+# ---------- CONFIG ----------
 st.set_page_config(page_title="🎓 Study Planner AI MVP", layout="wide")
-load_dotenv()
-SENDER_EMAIL = os.getenv("SENDER_EMAIL")
-SENDER_PASS = os.getenv("APP_PASSWORD")
+
+# ---------- ENVIRONMENT VARIABLES ----------
+# Use st.secrets on Streamlit Cloud, otherwise fallback to local .env
+if "SENDER_EMAIL" in st.secrets:
+    SENDER_EMAIL = st.secrets["SENDER_EMAIL"]
+    SENDER_PASS = st.secrets["APP_PASSWORD"]
+else:
+    load_dotenv()
+    SENDER_EMAIL = os.getenv("SENDER_EMAIL")
+    SENDER_PASS = os.getenv("APP_PASSWORD")
+
 USER_FILE = "user_data.json"
 
+# ---------- DATA STORAGE ----------
 def load_data():
     if not os.path.exists(USER_FILE):
         return {"profile": {"name": "", "email": ""}, "tasks": [], "points": 0}
@@ -22,40 +32,30 @@ def save_data(data):
 
 data = load_data()
 
+# ---------- EMAIL FUNCTION ----------
 def send_email(to_email, subject, message):
     try:
         msg = MIMEText(message)
         msg["Subject"] = subject
         msg["From"] = SENDER_EMAIL
         msg["To"] = to_email
-
         server = smtplib.SMTP("smtp.gmail.com", 587)
         server.starttls()
         server.login(SENDER_EMAIL, SENDER_PASS)
         server.send_message(msg)
         server.quit()
+        return True
     except Exception as e:
-        print("Error sending email:", e)
+        st.error(f"Email send failed: {e}")
+        return False
 
-def schedule_email(task):
-    while True:
-        now = datetime.now()
-        target = datetime.strptime(task["datetime"], "%Y-%m-%d %H:%M:%S")
-        if now >= target:
-            send_email(
-                to_email=data["profile"]["email"],
-                subject=f"Study Reminder: {task['title']}",
-                message=f"Hey {data['profile']['name']}, time for your task: {task['title']}",
-            )
-            break
-        time.sleep(30)
+# ---------- NAVIGATION ----------
+pages = ["Dashboard", "Planner", "Profile"]
+selected_page = st.selectbox("📚 Navigation", pages, index=0, format_func=lambda x: f"• {x}")
 
-# ---------- Sidebar Navigation ----------
-page = st.sidebar.radio("📚 Navigation", ["Dashboard", "Planner", "Profile"])
-
-# ---------------- PROFILE PAGE ----------------
-if page == "Profile":
-    st.markdown("<h2 style='text-align:center; color: #4B8BBE;'>👤 User Profile</h2>", unsafe_allow_html=True)
+# ---------- PROFILE PAGE ----------
+if selected_page == "Profile":
+    st.markdown("<h2 style='text-align:center; color:#4B8BBE;'>👤 User Profile</h2>", unsafe_allow_html=True)
     st.info("Your profile is saved locally and persists after reload.")
 
     name = st.text_input("Name", data["profile"]["name"])
@@ -69,26 +69,26 @@ if page == "Profile":
 
     st.markdown("---")
     col1, col2 = st.columns(2)
-    col1.metric("Total Points", data["points"], delta_color="normal")
+    col1.metric("Total Points", data["points"])
     level = data["points"] // 100 + 1
     col2.metric("Level", level)
 
-# ---------------- PLANNER PAGE ----------------
-elif page == "Planner":
-    st.markdown("<h2 style='text-align:center; color: #4B8BBE;'>📅 Study Planner</h2>", unsafe_allow_html=True)
+# ---------- PLANNER PAGE ----------
+elif selected_page == "Planner":
+    st.markdown("<h2 style='text-align:center; color:#4B8BBE;'>📅 Study Planner</h2>", unsafe_allow_html=True)
     st.write("Organize your tasks, get reminders, and earn points for staying productive!")
 
-    col1, col2 = st.columns([2, 1])
+    col1, col2 = st.columns([2,1])
     with col1:
         title = st.text_input("Task Title", placeholder="e.g., Read Chapter 5")
-        desc = st.text_area("Task Description", placeholder="Optional description of the task...")
+        desc = st.text_area("Task Description", placeholder="Optional description...")
     with col2:
         date = st.date_input("Date")
         time_input = st.text_input("Time (HH:MM:SS)", "14:00:00")
 
     if st.button("➕ Add Task"):
         if not title or not data["profile"]["email"]:
-            st.error("Please provide a title and ensure your profile has an email.")
+            st.error("Provide a title and ensure your profile has an email.")
         else:
             try:
                 dt = datetime.combine(date, datetime.strptime(time_input, "%H:%M:%S").time())
@@ -98,7 +98,6 @@ elif page == "Planner":
                     task = {"title": title, "desc": desc, "datetime": dt.strftime("%Y-%m-%d %H:%M:%S"), "completed": False}
                     data["tasks"].append(task)
                     save_data(data)
-                    threading.Thread(target=schedule_email, args=(task,), daemon=True).start()
                     st.success(f"Task '{title}' scheduled for {dt}")
             except:
                 st.error("Invalid time format. Use HH:MM:SS")
@@ -114,7 +113,7 @@ elif page == "Planner":
                             f"<strong>{t['title']}</strong> — {due.strftime('%Y-%m-%d %H:%M')}<br>"
                             f"{t['desc']}</div>", unsafe_allow_html=True)
 
-                col1, col2 = st.columns([1, 1])
+                col1, col2, col3 = st.columns([1,1,1])
                 with col1:
                     if not t["completed"] and st.button("✅ Mark Complete", key=f"done_{idx}"):
                         t["completed"] = True
@@ -126,12 +125,20 @@ elif page == "Planner":
                         data["tasks"].pop(idx)
                         save_data(data)
                         st.rerun()
+                with col3:
+                    if st.button("✉️ Send Reminder Now", key=f"email_{idx}"):
+                        send_email(
+                            data["profile"]["email"],
+                            f"Study Reminder: {t['title']}",
+                            f"Hey {data['profile']['name']}, it's time for your task: {t['title']}"
+                        )
+
     else:
         st.info("No tasks yet. Add one above!")
 
-# ---------------- DASHBOARD PAGE ----------------
-elif page == "Dashboard":
-    st.markdown("<h2 style='text-align:center; color: #4B8BBE;'>📊 Productivity Dashboard</h2>", unsafe_allow_html=True)
+# ---------- DASHBOARD PAGE ----------
+elif selected_page == "Dashboard":
+    st.markdown("<h2 style='text-align:center; color:#4B8BBE;'>📊 Productivity Dashboard</h2>", unsafe_allow_html=True)
     total = len(data["tasks"])
     completed = len([t for t in data["tasks"] if t["completed"]])
     missed = len([t for t in data["tasks"] if not t["completed"] and datetime.strptime(t["datetime"], "%Y-%m-%d %H:%M:%S") < datetime.now()])
